@@ -146,10 +146,20 @@ def read_password_live(prompt: str, target_stats: PasswordStats) -> str:
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
     buf: list[str] = []
+    first_draw = True
 
     def redraw() -> None:
+        # Two lines: a live stats checklist above a stable prompt line,
+        # so the cursor always rests right after the prompt, like a
+        # normal input line, while the checklist updates above it.
+        nonlocal first_draw
         ticks = render_ticks(compute_stats("".join(buf)), target_stats)
-        sys.stdout.write(f"\r\x1b[K{prompt}{ticks}")
+        stats_line = f"Stats: {ticks}"
+        if first_draw:
+            first_draw = False
+        else:
+            sys.stdout.write("\x1b[1A\r\x1b[K")
+        sys.stdout.write(f"{stats_line}\n\r\x1b[K{prompt}")
         sys.stdout.flush()
 
     try:
@@ -243,7 +253,7 @@ def run_practice(
             else:
                 result = red("INCORRECT")
 
-            print(f"  {result}  {dim(stats.render())}")
+            print(f"  {result}  {dim(stats.render())}\n")
     except (KeyboardInterrupt, EOFError):
         print("\n" + dim("Stopped early."))
 
