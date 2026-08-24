@@ -9,6 +9,14 @@ wrong enough times and you're locked out, waiting on IT — a real
 productivity killer. This tool lets you rehearse a new password dozens of
 times, with immediate feedback, before it becomes your actual password.
 
+**Scope:** this is a memorization aid, not a password strength checker.
+It assumes you've already picked a password that satisfies whatever
+policy your organization requires, and it never judges the password's
+quality. Every feature — stats, live ticks, pass/fail — exists to answer
+one question: *can you reliably reproduce this exact password from
+memory?* It does not evaluate, score, or advise on password strength or
+policy compliance, and never will — that's explicitly out of scope.
+
 ## Requirements
 
 - Prompt for the new password twice up front (standard "confirm password"
@@ -19,6 +27,12 @@ times, with immediate feedback, before it becomes your actual password.
 - After each attempt, show secondary signal without revealing the
   password itself: length, and counts of uppercase letters, lowercase
   letters, digits, symbols, and spaces.
+- While typing each practice attempt, show a live checklist (✓/✗) that
+  updates on every keystroke, one entry per stat category, ticking when
+  that category's count currently matches the real password's — checked
+  against the actual password, never a generic policy (see Scope above).
+  Falls back to a plain hidden prompt (no live checklist) when
+  stdin/stdout aren't a real terminal.
 - Report a final summary: successful attempts vs. total attempts.
 
 ## Security Considerations

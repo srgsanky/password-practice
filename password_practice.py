@@ -25,10 +25,20 @@ import argparse
 import gc
 import hashlib
 import hmac
+import os
 import secrets
+import select
 import sys
 from dataclasses import dataclass
 from getpass import getpass
+
+try:
+    import termios
+    import tty
+
+    _HAS_TERMIOS = True
+except ImportError:  # non-POSIX platform (e.g. Windows)
+    _HAS_TERMIOS = False
 
 MIN_ROUNDS = 20
 MAX_ROUNDS = 50
@@ -90,6 +100,85 @@ def hash_password(password: str, salt: bytes) -> bytes:
     return hashlib.sha256(salt + password.encode("utf-8")).digest()
 
 
+TICK_FIELDS = ("length", "uppercase", "lowercase", "digits", "symbols", "spaces")
+TICK_LABELS = {
+    "length": "length",
+    "uppercase": "upper",
+    "lowercase": "lower",
+    "digits": "digits",
+    "symbols": "symbols",
+    "spaces": "spaces",
+}
+
+
+def render_ticks(current: PasswordStats, target: PasswordStats) -> str:
+    """A live checklist of which stat categories currently match the
+    target password — a memorization aid, not a strength check."""
+    parts = []
+    for field in TICK_FIELDS:
+        ok = getattr(current, field) == getattr(target, field)
+        mark = green("✓") if ok else red("✗")
+        parts.append(f"{mark} {TICK_LABELS[field]}")
+    return "  ".join(parts)
+
+
+def _live_input_supported() -> bool:
+    return _HAS_TERMIOS and sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _drain_escape_sequence(fd: int) -> None:
+    """Swallow the bytes of an arrow/function-key escape sequence so they
+    don't get treated as printable characters and land in the buffer."""
+    while select.select([fd], [], [], 0.01)[0]:
+        os.read(fd, 1)
+
+
+def read_password_live(prompt: str, target_stats: PasswordStats) -> str:
+    """Read a hidden password character-by-character, redrawing a live
+    per-category checklist (against target_stats) after every keystroke.
+
+    Falls back to a plain hidden getpass() read — no live checklist —
+    when raw terminal control isn't available (piped input, a
+    non-interactive shell, or a non-POSIX platform)."""
+    if not _live_input_supported():
+        return getpass(prompt)
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    buf: list[str] = []
+
+    def redraw() -> None:
+        ticks = render_ticks(compute_stats("".join(buf)), target_stats)
+        sys.stdout.write(f"\r\x1b[K{prompt}{ticks}")
+        sys.stdout.flush()
+
+    try:
+        tty.setcbreak(fd)
+        redraw()
+        while True:
+            ch = os.read(fd, 1).decode("utf-8", errors="ignore")
+            if ch in ("\r", "\n"):
+                break
+            elif ch in ("\x7f", "\x08"):
+                if buf:
+                    buf.pop()
+            elif ch == "\x03":
+                raise KeyboardInterrupt
+            elif ch == "\x04":
+                if not buf:
+                    raise EOFError
+            elif ch == "\x1b":
+                _drain_escape_sequence(fd)
+            elif ch.isprintable():
+                buf.append(ch)
+            redraw()
+        sys.stdout.write("\n")
+        sys.stdout.flush()
+        return "".join(buf)
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
 def resolve_rounds(cli_value: int | None) -> int:
     value = DEFAULT_ROUNDS if cli_value is None else cli_value
     if not (MIN_ROUNDS <= value <= MAX_ROUNDS):
@@ -100,9 +189,11 @@ def resolve_rounds(cli_value: int | None) -> int:
     return value
 
 
-def setup_password() -> tuple[bytes, bytes]:
+def setup_password() -> tuple[bytes, bytes, PasswordStats]:
     """Ask for the password twice, confirm they match, and return
-    (salt, hash) — the plaintext is discarded immediately after."""
+    (salt, hash, stats) — the plaintext is discarded immediately after.
+    The stats (counts only, no characters) are kept so practice attempts
+    can be checked against them."""
     print(bold("Setup: enter the password you want to practice."))
     print(dim("Input is hidden — nothing will appear as you type.\n"))
 
@@ -123,18 +214,21 @@ def setup_password() -> tuple[bytes, bytes]:
         gc.collect()
 
         print(green("\nPassword captured.") + f" Stats: {stats.render()}\n")
-        return salt, digest
+        return salt, digest, stats
 
 
-def run_practice(salt: bytes, digest: bytes, rounds: int) -> tuple[int, int]:
+def run_practice(
+    salt: bytes, digest: bytes, target_stats: PasswordStats, rounds: int
+) -> tuple[int, int]:
     successes = 0
     attempts = 0
 
     print(bold(f"Practice time: {rounds} attempts. Ctrl+C to stop early.\n"))
+    print(dim("The checklist below updates live as you type.\n"))
 
     try:
         for i in range(1, rounds + 1):
-            attempt = getpass(f"[{i}/{rounds}] Type the password: ")
+            attempt = read_password_live(f"[{i}/{rounds}] Type the password: ", target_stats)
             attempts += 1
 
             stats = compute_stats(attempt)
@@ -187,8 +281,8 @@ def main() -> None:
     args = parser.parse_args()
 
     rounds = resolve_rounds(args.rounds)
-    salt, digest = setup_password()
-    successes, attempts = run_practice(salt, digest, rounds)
+    salt, digest, target_stats = setup_password()
+    successes, attempts = run_practice(salt, digest, target_stats, rounds)
     print_summary(successes, attempts)
 
 
