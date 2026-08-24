@@ -122,8 +122,7 @@ def setup_password() -> tuple[bytes, bytes]:
         del first, second
         gc.collect()
 
-        print(green("\nPassword captured.") + f" Stats: {stats.render()}")
-        print(dim("(The plaintext has been discarded — only a salted hash is kept.)\n"))
+        print(green("\nPassword captured.") + f" Stats: {stats.render()}\n")
         return salt, digest
 
 
